@@ -1,0 +1,85 @@
+name: Release
+
+# Every push to main is checked, zipped and published as a new GitHub release.
+# To push without making a release, put [skip ci] in the commit message.
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+# Queue the runs so that two quick pushes can't claim the same version number.
+concurrency:
+  group: release
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that every caption has a sound
+        run: |
+          node --check popup.js
+          captions=$(node -p 'vm.runInNewContext(fs.readFileSync("popup.js", "utf8").match(/const text = (\[[^]*?\n\s*\]);/)[1]).length')
+          if ! diff <(seq -f 'ayamenoise%g.mp3' 0 $((captions - 1)) | sort) <(find media/sound -name '*.mp3' -printf '%f\n' | sort); then
+            echo "::error::The $captions captions in popup.js don't match the files in media/sound. In the list above, < is a missing sound and > is a sound without a caption."
+            exit 1
+          fi
+          echo "All $captions captions have a sound."
+
+      # A new version in manifest.json is released as it is, for example 1.3. Later
+      # pushes count up from there (1.3.1, 1.3.2, ...), because the Chrome Web Store
+      # only accepts a zip with a higher version than the last one.
+      - name: Pick the version number
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(jq -r .version manifest.json)
+          if ! [[ $base =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=manifest.json::The version is \"$base\", but it has to be two numbers, like 1.3. The third number is added automatically."
+            exit 1
+          fi
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$base" --jq '.[].ref | ltrimstr("refs/tags/v")')
+          latest=$(grep -E "^${base/./\\.}(\.[0-9]+)?$" <<<"$tags" | sort -V | tail -n 1 || true)
+          case $latest in
+            "") version=$base ;;
+            "$base") version=$base.1 ;;
+            *) version=$base.$((${latest##*.} + 1)) ;;
+          esac
+          echo "Last release of $base: ${latest:-none}. This one: $version."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir build
+          cp -R popup.html popup.js media build/
+          jq --arg version "$VERSION" '.version = $version' manifest.json > build/manifest.json
+          cd build
+          zip -qr "../AyameNoises_v$VERSION.zip" .
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "AyameNoises_v$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Version $VERSION" \
+            --generate-notes

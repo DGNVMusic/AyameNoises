@@ -73,7 +73,7 @@
     //Get the audio duration
     audioElement.addEventListener("loadedmetadata", function () {
         //prepare the quote to be displayed back to the user
-        quote.innerHTML = "&#8220; " + text[randomInt] + " &#8221;"; // inject text to output element
+        quote.textContent = `“ ${text[randomInt]} ”`; // show the caption as plain text, never as HTML
         const duration = audioElement.duration;
         console.group("RNG Details"); // Start a console group
         console.log("Random Number: " + randomInt); // Log the random number
